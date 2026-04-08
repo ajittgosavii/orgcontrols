@@ -1,0 +1,48 @@
+version: 0.2
+# Organization Standard — AWS CodeBuild Buildspec
+# Used by CodePipeline for Terraform/CloudFormation deployments
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Installing Terraform..."
+      - curl -LO https://releases.hashicorp.com/terraform/1.6.6/terraform_1.6.6_linux_amd64.zip
+      - unzip -q terraform_1.6.6_linux_amd64.zip && mv terraform /usr/local/bin/
+      - echo "Installing OPA for policy validation..."
+      - curl -L -o /usr/local/bin/opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static
+      - chmod +x /usr/local/bin/opa
+
+  pre_build:
+    commands:
+      - echo "=== Terraform Init ==="
+      - terraform init -backend-config="key=${APP_NAME}/terraform.tfstate"
+      - echo "=== Terraform Validate ==="
+      - terraform validate
+      - echo "=== OPA Policy Check ==="
+      - terraform plan -out=tfplan
+      - terraform show -json tfplan > plan.json
+      - opa eval --data policies/ --input plan.json "data.cobalt.policies" --fail-defined
+      - echo "=== All policies passed ==="
+
+  build:
+    commands:
+      - echo "=== Terraform Apply ==="
+      - terraform apply -auto-approve tfplan
+      - echo "=== Infrastructure Provisioned ==="
+
+  post_build:
+    commands:
+      - echo "=== Post-deployment validation ==="
+      - aws eks update-kubeconfig --name ${CLUSTER_NAME} --region ${AWS_REGION}
+      - kubectl get nodes
+      - echo "=== Deployment Complete ==="
+
+artifacts:
+  files:
+    - '**/*'
+
+cache:
+  paths:
+    - '.terraform/**/*'

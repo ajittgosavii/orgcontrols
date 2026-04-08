@@ -1,0 +1,90 @@
+# Organization Standard — Azure DevOps Pipeline
+# Terraform deployment with approval gates
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - 'migrations/**'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: cobalt-migration-secrets
+  - name: terraformVersion
+    value: '1.6.6'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate & Policy Check'
+    jobs:
+      - job: TerraformValidate
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Init'
+            inputs:
+              command: 'init'
+              backendServiceArm: 'Azure-Service-Connection'
+              backendAzureRmResourceGroupName: 'terraform-state-rg'
+              backendAzureRmStorageAccountName: 'tfstatecobalt'
+              backendAzureRmContainerName: 'tfstate'
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Validate'
+            inputs:
+              command: 'validate'
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Plan'
+            inputs:
+              command: 'plan'
+              commandOptions: '-out=tfplan'
+          - script: |
+              terraform show -json tfplan > plan.json
+              opa eval --data policies/ --input plan.json "data.cobalt.policies" --fail-defined
+            displayName: 'OPA Policy Validation'
+
+  - stage: Approve
+    displayName: 'Platform Team Approval'
+    dependsOn: Validate
+    jobs:
+      - deployment: WaitForApproval
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: echo "Deployment approved by platform team"
+
+  - stage: Deploy
+    displayName: 'Apply Infrastructure'
+    dependsOn: Approve
+    jobs:
+      - job: TerraformApply
+        steps:
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Apply'
+            inputs:
+              command: 'apply'
+              commandOptions: 'tfplan'
+
+  - stage: PostDeploy
+    displayName: 'Post-Deployment Validation'
+    dependsOn: Deploy
+    jobs:
+      - job: Verify
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Verify AKS'
+            inputs:
+              azureSubscription: 'Azure-Service-Connection'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az aks get-credentials --resource-group $(RESOURCE_GROUP) --name $(CLUSTER_NAME)
+                kubectl get nodes
+                kubectl get pods --all-namespaces

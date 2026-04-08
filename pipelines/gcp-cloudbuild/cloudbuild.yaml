@@ -1,0 +1,46 @@
+# Organization Standard — GCP Cloud Build
+# Terraform deployment with policy validation
+
+steps:
+  - name: 'hashicorp/terraform:1.6'
+    id: 'init'
+    args: ['init']
+
+  - name: 'hashicorp/terraform:1.6'
+    id: 'validate'
+    args: ['validate']
+
+  - name: 'hashicorp/terraform:1.6'
+    id: 'plan'
+    args: ['plan', '-out=tfplan']
+
+  - name: 'openpolicyagent/opa:latest'
+    id: 'policy-check'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        terraform show -json tfplan > plan.json
+        opa eval --data policies/ --input plan.json "data.cobalt.policies" --fail-defined
+    waitFor: ['plan']
+
+  - name: 'hashicorp/terraform:1.6'
+    id: 'apply'
+    args: ['apply', '-auto-approve', 'tfplan']
+    waitFor: ['policy-check']
+
+  - name: 'gcr.io/cloud-builders/gcloud'
+    id: 'verify'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        gcloud container clusters get-credentials $${CLUSTER_NAME} --zone $${ZONE}
+        kubectl get nodes
+        kubectl get pods --all-namespaces
+
+timeout: '2400s'
+tags: ['cobalt-migration', 'terraform']
+
+options:
+  logging: CLOUD_LOGGING_ONLY
